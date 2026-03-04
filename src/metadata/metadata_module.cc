@@ -104,7 +104,7 @@ namespace cache {
   void MetadataModule::update(Chunk &chunk)
   {
     uint64_t removedFingerprintHash = ~0ull;
-    BEGIN_TIMER();
+    // BEGIN_TIMER();
 
     if (chunk.lookupResult_ == HIT) {
       fpIndex_->promote(chunk.fingerprintHash_);
@@ -127,7 +127,7 @@ namespace cache {
 
     metaJournal_->addUpdate(chunk);
 
-    END_TIMER(update_index);
+    // END_TIMER(update_index);
 
     // Cases when an on-ssd metadata update is needed
     // 1. DUP_CONTENT (update lba lists in the on-ssd metadata if the lba is not in the list)

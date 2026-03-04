@@ -1,9 +1,9 @@
 {
-  "workload": "../traces/syn_traces/rw37_dup0.4.txt",
+  "workload": "../traces/syn_traces/test.txt",
   "config": {
     "primaryDeviceName": "./primary_device",
     "cacheDeviceName": "./cache_device",
-    "primarryDeviceSize": 5368709120,
+    "primaryDeviceSize": 5368709120,
     "cacheDeviceSize": 33554432,
     "workingSetSize": 134217728,
 

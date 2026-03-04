@@ -95,6 +95,7 @@ class AThreadPool
   std::queue <std::function <void (void)>> jobs_;
   std::vector <std::thread> threads_;
 };
+
 }
 
 

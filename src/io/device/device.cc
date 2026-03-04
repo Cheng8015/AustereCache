@@ -40,9 +40,24 @@ namespace cache {
   {
     assert(addr % 512 == 0);
     assert(len % 512 == 0);
-    if (addr + len > _size) {
-      len -= addr + len - _size;
+
+    /* remap addresses that fall outside the device range rather than silently drop them
+       so that long-running workloads with large LBA values can still execute without
+       crashing.  The cost of modulo arithmetic is negligible compared to I/O. */
+    if (addr >= _size) {
+      uint64_t old = addr;
+      addr %= _size;  // remap
+      //std::cerr << "[WARN] remapping write addr " << old << " -> " << addr << "\n";
     }
+    if (len > _size) 
+      len = _size;
+    if (addr + uint64_t(len) > _size) 
+      len = _size - addr;
+
+    // if (addr + len > _size) {
+    //   len -= addr + len - _size;
+    // }
+
     if (Config::getInstance().isFakeIOEnabled()) {
       if (len != 512)
         return len;
@@ -77,15 +92,33 @@ namespace cache {
 #if defined(CDARC)
     // if enabled direct io, the request must be aligned with the disk
     uint64_t realAddr = addr, realLen = len;
+#endif
+
+    /* remap addresses that fall outside the device range rather than silently drop them
+       so that long-running workloads with large LBA values can still execute without
+       crashing. */
+    if (addr >= _size) {
+      addr %= _size;
+#if defined(CDARC)
+      realAddr = addr;
+#endif
+    }
+
+#if defined(CDARC)
     if (Config::getInstance().isDirectIOEnabled()) {
+      realAddr = addr;
+      realLen = len;
       addr = addr - addr % 512;
       len = (len + 511) / 512 * 512;
     }
 #endif
 
-    if (addr + len > _size) {
-      len -= addr + len - _size;
-    }
+    if (len > _size)
+      len = _size;
+    if (addr + uint64_t(len) > _size)
+      len = _size - addr;
+    if (len == 0)
+      return 0;
 
     if (Config::getInstance().isFakeIOEnabled()) {
       if (len != 512)

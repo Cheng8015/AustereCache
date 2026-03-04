@@ -85,7 +85,7 @@ namespace cache {
         char source[2000 + 1];
         FILE *fp = fopen(argv[1], "r");
         if (fp != NULL) {
-          size_t newLen = fread(source, sizeof(char), 1001, fp);
+          size_t newLen = fread(source, sizeof(char), 1501, fp);
           if ( ferror( fp ) != 0 ) {
             fputs("Error reading file", stderr);
           } else {
@@ -96,6 +96,11 @@ namespace cache {
         }
 
         cJSON *config = cJSON_Parse(source);
+        if (!config) {
+          printf("JSON Parse Error before: [%s]\n", cJSON_GetErrorPtr());
+          return; //  exit(1)
+        }
+
         for (cJSON *param = config->child->next->child; param != nullptr; param = param->next) {
           char *name = param->string;
           char *valuestring = param->valuestring;
@@ -165,9 +170,19 @@ namespace cache {
         printf("cache device size: %" PRId64 " MiB\n", Config::getInstance().getCacheDeviceSize() / 1024 / 1024);
         printf("primary device size: %" PRId64 " GiB\n", Config::getInstance().getPrimaryDeviceSize() / 1024 / 1024 / 1024);
         printf("woring set size: %" PRId64 " MiB\n", Config::getInstance().getWorkingSetSize() / 1024 / 1024);
-        AustereCache_ = std::make_unique<AustereCache>();
+        printf("[DEBUG] Attempting to create AustereCache object...\n");
         
+        AustereCache_ = std::make_unique<AustereCache>();
+        if (AustereCache_ == nullptr) {
+          printf("[DEBUG] AustereCache_ is NULL!\n");
+        } else {
+          printf("[DEBUG] AustereCache_ created at address: %p\n", (void*)AustereCache_.get());
+        }
 
+        printf("[DEBUG] Configured ChunkSize: %d, SubchunkSize: %d\n", 
+          Config::getInstance().getChunkSize(), 
+          Config::getInstance().getSubchunkSize());
+        //std::cout << (config->child->valuestring) << std::endl;
         assert(readFIUTrace(config->child->valuestring) == 0);
         cJSON_Delete(config);
       }
@@ -222,8 +237,11 @@ namespace cache {
           reqs_.emplace_back(req);
         }
         printf("%s: Go through %lu operations, selected %lu\n", fileName, cnt, reqs_.size());
-
+        printf("[DEBUG] Finished while loop, closing file...\n");
         fclose(f);
+
+        printf("[DEBUG] About to exit readFIUTrace. reqs_ size: %lu\n", reqs_.size());
+        return 0; // 确保函数有明确的返回值
       }
 
       void sendRequest(Request &req) {
@@ -301,6 +319,7 @@ namespace cache {
           });
           total_bytes += chunkSize;
         }
+        
         condVar_.notify_all();
         delete threadPool;
         sync();
@@ -397,7 +416,9 @@ int main(int argc, char **argv)
   std::atomic<uint64_t> total_bytes(0);
   long long elapsed = 0;
   
+  printf("[DEBUG] Back in main. Preparing to call work...\n");
   PERF_FUNCTION(elapsed, run_system.work, total_bytes);
+  printf("[DEBUG] Work finished successfully.\n");
 
   std::cout << "Replay finished, statistics: \n";
   std::cout << "total MBs: " << (double)total_bytes / (1024 * 1024) << std::endl;

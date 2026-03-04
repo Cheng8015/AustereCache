@@ -26,7 +26,8 @@ namespace cache {
 
     Bucket::~Bucket() {
       if (cachePolicyExecutor_ != nullptr) {
-        free(cachePolicyExecutor_);
+        delete cachePolicyExecutor_;
+        cachePolicyExecutor_ = nullptr;
       }
     }
 

@@ -9,6 +9,7 @@
 namespace cache {
     struct CachePolicyExecutor {
         explicit CachePolicyExecutor(Bucket *bucket);
+        virtual ~CachePolicyExecutor() = default;
 
         virtual void promote(uint32_t slotId, uint32_t nSlotsToOccupy = 1) = 0;
 
@@ -20,6 +21,7 @@ namespace cache {
     };
     class CachePolicy {
     public:
+        virtual ~CachePolicy() = default;
         virtual CachePolicyExecutor* getExecutor(Bucket *bucket) = 0;
 
         CachePolicy();
