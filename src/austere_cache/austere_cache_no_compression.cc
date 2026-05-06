@@ -15,6 +15,7 @@ namespace cache {
       DeduplicationModule::dedup(chunk);
       ManageModule::getInstance().updateMetadata(chunk);
       if (chunk.dedupResult_ == NOT_DUP) {
+        Stats::getInstance().add_compress_bypass_bytes(chunk.len_);
         ManageModule::getInstance().write(chunk);
       }
 
@@ -29,6 +30,9 @@ namespace cache {
     Stats::getInstance().add_total_bytes_written_to_ssd(chunk.len_);
     chunk.computeFingerprint();
     DeduplicationModule::dedup(chunk);
+    if (chunk.dedupResult_ == NOT_DUP) {
+      Stats::getInstance().add_compress_bypass_bytes(chunk.len_);
+    }
     ManageModule::getInstance().updateMetadata(chunk);
     ManageModule::getInstance().write(chunk);
 

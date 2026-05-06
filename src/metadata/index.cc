@@ -48,6 +48,8 @@ namespace cache {
   {
     uint32_t bucketId = lbaHash >> nBitsPerKey_;
     uint32_t signature = lbaHash & ((1u << nBitsPerKey_) - 1);
+    const uint64_t bucketBytes = nBytesPerBucket_ + nBytesPerBucketForValid_;
+    Stats::getInstance().add_metadata_logical_bytes_read(bucketBytes);
     return getLBABucket(bucketId)->lookup(signature, fpHash) != ~((uint32_t)0);
   }
 
@@ -55,6 +57,9 @@ namespace cache {
   {
     uint32_t bucketId = lbaHash >> nBitsPerKey_;
     uint32_t signature = lbaHash & ((1u << nBitsPerKey_) - 1);
+    const uint64_t bucketBytes = nBytesPerBucket_ + nBytesPerBucketForValid_;
+    Stats::getInstance().add_metadata_logical_bytes_read(bucketBytes);
+    Stats::getInstance().add_metadata_logical_bytes_written(bucketBytes);
     getLBABucket(bucketId)->promote(signature);
   }
 
@@ -63,6 +68,9 @@ namespace cache {
   {
     uint32_t bucketId = lbaHash >> nBitsPerKey_;
     uint32_t signature = lbaHash & ((1u << nBitsPerKey_) - 1);
+    const uint64_t bucketBytes = nBytesPerBucket_ + nBytesPerBucketForValid_;
+    Stats::getInstance().add_metadata_logical_bytes_read(bucketBytes);
+    Stats::getInstance().add_metadata_logical_bytes_written(bucketBytes);
     uint64_t evictedFPHash = getLBABucket(bucketId)->update(signature, fpHash, fpIndex_);
 
 
@@ -108,12 +116,20 @@ namespace cache {
 
   uint64_t FPIndex::cachedataLocationToMetadataLocation(uint64_t cachedataLocation)
   {
-    return (cachedataLocation - 1ull *
-        Config::getInstance().getnFPSlotsPerBucket() *
+    const uint64_t metadataRegionSize =
+        1ull * Config::getInstance().getnFPSlotsPerBucket() *
         Config::getInstance().getMetadataSize() *
-        Config::getInstance().getnFpBuckets()) /
-      Config::getInstance().getSubchunkSize() *
-      Config::getInstance().getMetadataSize();
+        Config::getInstance().getnFpBuckets();
+    const uint32_t subchunkSize = Config::getInstance().getSubchunkSize();
+    if (subchunkSize == 0) {
+      return 0;
+    }
+    if (cachedataLocation < metadataRegionSize) {
+      return 0;
+    }
+
+    const uint64_t dataOffset = cachedataLocation - metadataRegionSize;
+    return (dataOffset / subchunkSize) * Config::getInstance().getMetadataSize();
   }
 
   bool FPIndex::lookup(uint64_t fpHash, uint32_t &nSubchunks, uint64_t &cachedataLocation, uint64_t &metadataLocation)
@@ -121,6 +137,8 @@ namespace cache {
     uint32_t bucketId = fpHash >> nBitsPerKey_,
              signature = fpHash & ((1u << nBitsPerKey_) - 1),
              nSlotsOccupied = 0;
+    const uint64_t bucketBytes = nBytesPerBucket_ + nBytesPerBucketForValid_;
+    Stats::getInstance().add_metadata_logical_bytes_read(bucketBytes);
     uint32_t index = getFPBucket(bucketId)->lookup(signature, nSlotsOccupied);
     if (index == ~0u) return false;
 
@@ -135,6 +153,9 @@ namespace cache {
   {
     uint32_t bucketId = fpHash >> nBitsPerKey_,
              signature = fpHash & ((1u << nBitsPerKey_) - 1);
+    const uint64_t bucketBytes = nBytesPerBucket_ + nBytesPerBucketForValid_;
+    Stats::getInstance().add_metadata_logical_bytes_read(bucketBytes);
+    Stats::getInstance().add_metadata_logical_bytes_written(bucketBytes);
     getFPBucket(bucketId)->promote(signature);
   }
 
@@ -143,6 +164,9 @@ namespace cache {
     uint32_t bucketId = fpHash >> nBitsPerKey_,
              signature = fpHash & ((1u << nBitsPerKey_) - 1),
              nSlotsToOccupy = nSubchunks;
+    const uint64_t bucketBytes = nBytesPerBucket_ + nBytesPerBucketForValid_;
+    Stats::getInstance().add_metadata_logical_bytes_read(bucketBytes);
+    Stats::getInstance().add_metadata_logical_bytes_written(bucketBytes);
 
     uint32_t slotId = getFPBucket(bucketId)->update(signature, nSlotsToOccupy);
     cachedataLocation = computeCachedataLocation(bucketId, slotId);

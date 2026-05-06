@@ -14,10 +14,12 @@ namespace cache {
     std::map<uint64_t, uint32_t> counters_;
 
     public:
-    bool clear();
+    void clear();
     uint32_t query(uint64_t key);
-    bool reference(uint64_t key);
-    bool dereference(uint64_t key);
+    void reference(uint64_t key);
+    void dereference(uint64_t key);
+    uint64_t getEntryCount() const;
+    uint64_t getContainerOverheadBytes() const;
 
     static MapReferenceCounter& getInstance() {
       static MapReferenceCounter instance;
@@ -36,6 +38,9 @@ namespace cache {
       uint32_t query(uint64_t key);
       void reference(uint64_t key);
       void dereference(uint64_t key);
+      uint64_t getSketchBytes() const;
+      uint64_t getOverflowEntryCount() const;
+      uint64_t getOverflowContainerOverheadBytes() const;
       static SketchReferenceCounter& getInstance() {
         static SketchReferenceCounter instance;
         return instance;
@@ -74,6 +79,26 @@ namespace cache {
         } else {
           MapReferenceCounter::getInstance().dereference(key);
         }
+      }
+      uint64_t getMapEntryCount() {
+        std::lock_guard<std::mutex> lock(rfMutex_);
+        return MapReferenceCounter::getInstance().getEntryCount();
+      }
+      uint64_t getSketchBytes() {
+        std::lock_guard<std::mutex> lock(rfMutex_);
+        return SketchReferenceCounter::getInstance().getSketchBytes();
+      }
+      uint64_t getSketchOverflowEntryCount() {
+        std::lock_guard<std::mutex> lock(rfMutex_);
+        return SketchReferenceCounter::getInstance().getOverflowEntryCount();
+      }
+      uint64_t getMapContainerOverheadBytes() {
+        std::lock_guard<std::mutex> lock(rfMutex_);
+        return MapReferenceCounter::getInstance().getContainerOverheadBytes();
+      }
+      uint64_t getSketchOverflowContainerOverheadBytes() {
+        std::lock_guard<std::mutex> lock(rfMutex_);
+        return SketchReferenceCounter::getInstance().getOverflowContainerOverheadBytes();
       }
       std::mutex rfMutex_;
   };

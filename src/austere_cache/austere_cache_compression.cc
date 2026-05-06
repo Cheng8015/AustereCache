@@ -18,7 +18,6 @@ namespace cache {
         // record status
         Stats::getInstance().addReadLookupStatistics(chunk);
       }
-      // read from ssd or hdd according to the lookup result
       ManageModule::getInstance().read(chunk);
       if (chunk.lookupResult_ == HIT) {
         // hit the cache
@@ -30,8 +29,10 @@ namespace cache {
         // dedup the data, the same procedure as in the write
         // process.
         chunk.computeFingerprint();
-        CompressionModule::compress(chunk);
         DeduplicationModule::dedup(chunk);
+        if (chunk.dedupResult_ == NOT_DUP) {
+          CompressionModule::compress(chunk);
+        }
         ManageModule::getInstance().updateMetadata(chunk);
         if (chunk.dedupResult_ == NOT_DUP) {
           // write compressed data into cache device

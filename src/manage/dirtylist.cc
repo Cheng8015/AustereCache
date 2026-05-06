@@ -1,11 +1,27 @@
 #include "common/config.h"
 #include "dirtylist.h"
 
+#include <algorithm>
 #include <csignal>
 #include <mutex>
 
 
 namespace cache {
+
+  namespace {
+    uint64_t computeDirtyFlushThreshold()
+    {
+      const uint32_t chunkSize = Config::getInstance().getChunkSize();
+      const uint64_t cacheDeviceSize = Config::getInstance().getCacheDeviceSize();
+      if (chunkSize == 0 || cacheDeviceSize < chunkSize) {
+        return 512;
+      }
+
+      const uint64_t cacheChunks = cacheDeviceSize / chunkSize;
+      const uint64_t proportionalThreshold = std::max<uint64_t>(1, cacheChunks / 64);
+      return std::max<uint64_t>(512, std::min<uint64_t>(8192, proportionalThreshold));
+    }
+  }
 
   DirtyList::DirtyList() : shutdown_(false)
   {
@@ -22,11 +38,12 @@ namespace cache {
         }
         });
     flushThread.detach();
-    size_ = -1;
+    size_ = computeDirtyFlushThreshold();
   }
 
   void DirtyList::shutdown() {
     shutdown_ = true;
+    flush();
     condVar_.notify_all();
   }
 

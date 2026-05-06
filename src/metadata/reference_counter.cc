@@ -1,6 +1,7 @@
 
 #include "reference_counter.h"
 #include "common/config.h"
+#include "common/stats.h"
 #include "utils/xxhash.h"
 #include "bitmap.h"
 #include <iostream>
@@ -9,11 +10,18 @@
 #include <csignal>
 
 namespace cache {
-  bool MapReferenceCounter::clear() {
+  namespace {
+    inline uint64_t refcount_map_entry_payload_bytes() {
+      return 8 + 4;
+    }
+  } // namespace
+
+  void MapReferenceCounter::clear() {
     counters_.clear();
   }
 
   uint32_t MapReferenceCounter::query(uint64_t key) {
+    Stats::getInstance().add_metadata_logical_bytes_read(refcount_map_entry_payload_bytes());
     if (counters_.find(key) == counters_.end()) {
       return 0;
     } else {
@@ -21,14 +29,18 @@ namespace cache {
     }
   }
 
-  bool MapReferenceCounter::reference(uint64_t key) {
+  void MapReferenceCounter::reference(uint64_t key) {
+    Stats::getInstance().add_metadata_logical_bytes_read(refcount_map_entry_payload_bytes());
+    Stats::getInstance().add_metadata_logical_bytes_written(refcount_map_entry_payload_bytes());
     if (counters_.find(key) == counters_.end()) {
       counters_[key] = 0;
     }
     counters_[key] += 1;
   }
 
-  bool MapReferenceCounter::dereference(uint64_t key) {
+  void MapReferenceCounter::dereference(uint64_t key) {
+    Stats::getInstance().add_metadata_logical_bytes_read(refcount_map_entry_payload_bytes());
+    Stats::getInstance().add_metadata_logical_bytes_written(refcount_map_entry_payload_bytes());
     assert(counters_.find(key) != counters_.end());
     counters_[key] -= 1;
     if (counters_[key] == 0) {
@@ -36,9 +48,23 @@ namespace cache {
     }
   }
 
+  uint64_t MapReferenceCounter::getEntryCount() const {
+    return static_cast<uint64_t>(counters_.size());
+  }
+
+  uint64_t MapReferenceCounter::getContainerOverheadBytes() const {
+    const uint64_t pointerBytes = sizeof(void *);
+    const uint64_t mapNodeOverhead =
+        static_cast<uint64_t>(counters_.size()) * (3 * pointerBytes + sizeof(uint8_t));
+    return mapNodeOverhead;
+  }
+
   SketchReferenceCounter::SketchReferenceCounter() {
     height_ = 4;
     width_ = Config::getInstance().getnLbaBuckets() * Config::getInstance().getnLBASlotsPerBucket();
+    if (width_ == 0) {
+      width_ = 1;
+    }
     sketch_ = new uint8_t[4 * 4 * width_ / 8];
     memset(sketch_, 0, 4 * 4 * width_ / 8);
   }
@@ -46,6 +72,7 @@ namespace cache {
   void SketchReferenceCounter::clear() {}
 
   uint32_t SketchReferenceCounter::query(uint64_t key) {
+    Stats::getInstance().add_metadata_logical_bytes_read(height_);
     uint32_t minVal = ~0u;
     uint32_t hashVal = 0;
     for (int i = 0; i < height_; ++i) {
@@ -62,6 +89,8 @@ namespace cache {
   }
 
   void SketchReferenceCounter::reference(uint64_t key) {
+    Stats::getInstance().add_metadata_logical_bytes_read(height_);
+    Stats::getInstance().add_metadata_logical_bytes_written(height_);
     uint32_t minVal = ~0u;
     uint32_t hashVal = 0;
     uint32_t width = width_;
@@ -82,6 +111,8 @@ namespace cache {
   }
 
   void SketchReferenceCounter::dereference(uint64_t key) {
+    Stats::getInstance().add_metadata_logical_bytes_read(height_);
+    Stats::getInstance().add_metadata_logical_bytes_written(height_);
     uint32_t minVal = ~0u;
     uint32_t hashVal = 0;
     uint32_t width = width_;
@@ -100,4 +131,20 @@ namespace cache {
       }
     }
   }
+
+  uint64_t SketchReferenceCounter::getSketchBytes() const {
+    return 1ull * 4 * 4 * width_ / 8;
+  }
+
+  uint64_t SketchReferenceCounter::getOverflowEntryCount() const {
+    return static_cast<uint64_t>(mp_.size());
+  }
+
+  uint64_t SketchReferenceCounter::getOverflowContainerOverheadBytes() const {
+    const uint64_t pointerBytes = sizeof(void *);
+    const uint64_t mapNodeOverhead =
+        static_cast<uint64_t>(mp_.size()) * (3 * pointerBytes + sizeof(uint8_t));
+    return mapNodeOverhead;
+  }
+
 }

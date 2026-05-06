@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstring>
 #include <csignal>
+#include <cstdlib>
+#include <atomic>
 
 #include "common/env.h"
 #include "common/config.h"
@@ -14,11 +16,115 @@
 #include "device.h"
 
 namespace cache {
+  namespace {
+    constexpr uint32_t kDirectIOAlign = 512u;
+    std::atomic<uint32_t> g_unalignedIoWarnCount{0};
+
+    inline bool is_aligned_512(uint64_t value) {
+      return (value % kDirectIOAlign) == 0;
+    }
+
+    inline bool is_ptr_aligned_512(const void *ptr) {
+      return (reinterpret_cast<uintptr_t>(ptr) % kDirectIOAlign) == 0;
+    }
+
+    inline uint64_t align_down_512(uint64_t value) {
+      return value & ~(uint64_t(kDirectIOAlign) - 1u);
+    }
+
+    inline uint64_t align_up_512(uint64_t value) {
+      return (value + kDirectIOAlign - 1u) & ~(uint64_t(kDirectIOAlign) - 1u);
+    }
+
+    void warn_unaligned_direct_io(const char *op,
+                                  uint64_t addr,
+                                  uint32_t len,
+                                  const void *buf,
+                                  uint64_t alignedAddr,
+                                  uint64_t alignedLen)
+    {
+      const uint32_t count = g_unalignedIoWarnCount.fetch_add(1, std::memory_order_relaxed);
+      if (count < 16) {
+        std::cout << "[DirectIO-Fallback] " << op
+                  << " addr=" << addr
+                  << " len=" << len
+                  << " buf=" << (uintptr_t)buf
+                  << " -> aligned_addr=" << alignedAddr
+                  << " aligned_len=" << alignedLen << std::endl;
+      } else if (count == 16) {
+        std::cout << "[DirectIO-Fallback] further unaligned-io warnings suppressed" << std::endl;
+      }
+    }
+
+    int pread_all(int fd, uint64_t addr, uint8_t *buf, uint32_t len) {
+      uint64_t ioAddr = addr;
+      uint8_t *ioBuf = buf;
+      uint32_t ioLen = len;
+      int nReadBytes = 0;
+      while (ioLen > 0) {
+        int n = ::pread(fd, ioBuf, ioLen, ioAddr);
+        if (n < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          std::cout << (long)ioBuf << " " << ioAddr << " " << ioLen << std::endl;
+          std::cout << "BlockDevice::read " << std::strerror(errno) << std::endl;
+          return -1;
+        }
+        if (n == 0) {
+          // EOF on regular file: zero-fill remaining bytes to avoid dead loop.
+          memset(ioBuf, 0, ioLen);
+          nReadBytes += ioLen;
+          break;
+        }
+        nReadBytes += n;
+        ioAddr += n;
+        ioBuf += n;
+        ioLen -= n;
+      }
+      return nReadBytes;
+    }
+
+    int pwrite_all(int fd, uint64_t addr, uint8_t *buf, uint32_t len) {
+      uint64_t ioAddr = addr;
+      uint8_t *ioBuf = buf;
+      uint32_t ioLen = len;
+      int nWrittenBytes = 0;
+      while (ioLen > 0) {
+        int n = ::pwrite(fd, ioBuf, ioLen, ioAddr);
+        if (n < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          std::cout << "addr: " << ioAddr << " len: " << ioLen << std::endl;
+          std::cout << "BlockDevice::write " << std::strerror(errno) << std::endl;
+          return -1;
+        }
+        if (n == 0) {
+          std::cout << "BlockDevice::write unexpected short write (0 byte), "
+                    << "addr: " << ioAddr << " len: " << ioLen << std::endl;
+          return -1;
+        }
+        nWrittenBytes += n;
+        ioAddr += n;
+        ioBuf += n;
+        ioLen -= n;
+      }
+      return nWrittenBytes;
+    }
+  } // namespace
+
   Device::~Device() {
-    close(_fd);
+    if (_fd >= 0) {
+      close(_fd);
+    }
   }
 
-  BlockDevice::BlockDevice() {}
+  BlockDevice::BlockDevice() {
+    _fd = -1;
+    _size = 0;
+    _device_buffer = nullptr;
+  }
 
   int BlockDevice::open(char *filename, uint64_t size)
   {
@@ -38,21 +144,23 @@ namespace cache {
 
   int BlockDevice::write(uint64_t addr, uint8_t* buf, uint32_t len)
   {
-    assert(addr % 512 == 0);
-    assert(len % 512 == 0);
+    if (_size == 0) {
+      std::cout << "BlockDevice::write invalid device size 0" << std::endl;
+      exit(-1);
+    }
 
     /* remap addresses that fall outside the device range rather than silently drop them
        so that long-running workloads with large LBA values can still execute without
        crashing.  The cost of modulo arithmetic is negligible compared to I/O. */
     if (addr >= _size) {
-      uint64_t old = addr;
       addr %= _size;  // remap
-      //std::cerr << "[WARN] remapping write addr " << old << " -> " << addr << "\n";
     }
     if (len > _size) 
       len = _size;
     if (addr + uint64_t(len) > _size) 
       len = _size - addr;
+    if (len == 0)
+      return 0;
 
     // if (addr + len > _size) {
     //   len -= addr + len - _size;
@@ -63,55 +171,78 @@ namespace cache {
         return len;
     }
 
-    int n_written_bytes = 0;
-    while (1) {
-      int n = ::pwrite(_fd, buf, len, addr);
-      if (n < 0) {
-        std::cout << "addr: " << addr << " len: " << len << std::endl;
-        std::cout << "BlockDevice::write " << std::strerror(errno) << std::endl;
+    const bool directIO = Config::getInstance().isDirectIOEnabled();
+    if (directIO &&
+        (!is_aligned_512(addr) || !is_aligned_512(len) || !is_ptr_aligned_512(buf))) {
+      const uint64_t alignedAddr = align_down_512(addr);
+      const uint64_t prefix = addr - alignedAddr;
+      uint64_t alignedLen64 = align_up_512(prefix + len);
+      if (alignedAddr + alignedLen64 > _size) {
+        alignedLen64 = _size - alignedAddr;
+      }
+      alignedLen64 = align_down_512(alignedLen64);
+      if (alignedLen64 == 0) {
+        return 0;
+      }
+      warn_unaligned_direct_io("write", addr, len, buf, alignedAddr, alignedLen64);
+      if (alignedLen64 > 0xffffffffull) {
+        std::cout << "BlockDevice::write alignedLen overflow: " << alignedLen64 << std::endl;
         exit(-1);
       }
-      n_written_bytes += n;
-      if (n == len) {
-        break;
-      } else {
-        buf += n;
-        len -= n;
+
+      void *bounceRaw = nullptr;
+      if (posix_memalign(&bounceRaw, kDirectIOAlign, alignedLen64) != 0 || bounceRaw == nullptr) {
+        std::cout << "BlockDevice::write cannot allocate bounce buffer" << std::endl;
+        exit(-1);
       }
+      uint8_t *bounce = static_cast<uint8_t *>(bounceRaw);
+
+      const bool needsReadModifyWrite =
+          (prefix != 0) || ((len % kDirectIOAlign) != 0) || (alignedLen64 != len);
+      if (needsReadModifyWrite) {
+        int nRead = pread_all(_fd, alignedAddr, bounce, static_cast<uint32_t>(alignedLen64));
+        if (nRead < 0) {
+          free(bounceRaw);
+          exit(-1);
+        }
+      }
+
+      uint32_t copyLen = len;
+      if (prefix + copyLen > alignedLen64) {
+        copyLen = (alignedLen64 > prefix) ? static_cast<uint32_t>(alignedLen64 - prefix) : 0;
+      }
+      if (copyLen > 0) {
+        memcpy(bounce + prefix, buf, copyLen);
+      }
+
+      int nWritten = pwrite_all(_fd, alignedAddr, bounce, static_cast<uint32_t>(alignedLen64));
+      free(bounceRaw);
+      if (nWritten < 0) {
+        exit(-1);
+      }
+      return copyLen;
     }
-    return n_written_bytes;
+
+    int nWritten = pwrite_all(_fd, addr, buf, len);
+    if (nWritten < 0) {
+      exit(-1);
+    }
+    return nWritten;
   }
 
   int BlockDevice::read(uint64_t addr, uint8_t* buf, uint32_t len)
   {
-#if !defined(CDARC)
-    assert(addr % 512 == 0);
-    assert(len % 512 == 0);
-#endif
-
-#if defined(CDARC)
-    // if enabled direct io, the request must be aligned with the disk
-    uint64_t realAddr = addr, realLen = len;
-#endif
+    if (_size == 0) {
+      std::cout << "BlockDevice::read invalid device size 0" << std::endl;
+      exit(-1);
+    }
 
     /* remap addresses that fall outside the device range rather than silently drop them
        so that long-running workloads with large LBA values can still execute without
        crashing. */
     if (addr >= _size) {
       addr %= _size;
-#if defined(CDARC)
-      realAddr = addr;
-#endif
     }
-
-#if defined(CDARC)
-    if (Config::getInstance().isDirectIOEnabled()) {
-      realAddr = addr;
-      realLen = len;
-      addr = addr - addr % 512;
-      len = (len + 511) / 512 * 512;
-    }
-#endif
 
     if (len > _size)
       len = _size;
@@ -125,35 +256,61 @@ namespace cache {
         return len;
     }
 
-    int n_read_bytes = 0;
-    while (1) {
-      int n = ::pread(_fd, buf, len, addr);
-      if (n < 0) {
-        std::cout << (long)buf << " " << addr << " " << len << std::endl;
-        std::cout << "BlockDevice::read " << std::strerror(errno) << std::endl;
-        assert(0);
+    const bool directIO = Config::getInstance().isDirectIOEnabled();
+    if (directIO &&
+        (!is_aligned_512(addr) || !is_aligned_512(len) || !is_ptr_aligned_512(buf))) {
+      const uint64_t alignedAddr = align_down_512(addr);
+      const uint64_t prefix = addr - alignedAddr;
+      uint64_t alignedLen64 = align_up_512(prefix + len);
+      if (alignedAddr + alignedLen64 > _size) {
+        alignedLen64 = _size - alignedAddr;
       }
-      n_read_bytes += n;
-      if (n == len) {
-        break;
-      } else {
-        buf += n;
-        len -= n;
+      alignedLen64 = align_down_512(alignedLen64);
+      if (alignedLen64 == 0) {
+        return 0;
       }
+      warn_unaligned_direct_io("read", addr, len, buf, alignedAddr, alignedLen64);
+      if (alignedLen64 > 0xffffffffull) {
+        std::cout << "BlockDevice::read alignedLen overflow: " << alignedLen64 << std::endl;
+        exit(-1);
+      }
+
+      void *bounceRaw = nullptr;
+      if (posix_memalign(&bounceRaw, kDirectIOAlign, alignedLen64) != 0 || bounceRaw == nullptr) {
+        std::cout << "BlockDevice::read cannot allocate bounce buffer" << std::endl;
+        exit(-1);
+      }
+      uint8_t *bounce = static_cast<uint8_t *>(bounceRaw);
+      int nRead = pread_all(_fd, alignedAddr, bounce, static_cast<uint32_t>(alignedLen64));
+      if (nRead < 0) {
+        free(bounceRaw);
+        exit(-1);
+      }
+
+      uint32_t copyLen = len;
+      if (prefix + copyLen > alignedLen64) {
+        copyLen = (alignedLen64 > prefix) ? static_cast<uint32_t>(alignedLen64 - prefix) : 0;
+      }
+      if (copyLen > 0) {
+        memcpy(buf, bounce + prefix, copyLen);
+      }
+      free(bounceRaw);
+      return copyLen;
     }
-#if defined(CDARC)
-    // if enabled direct io, the request must be aligned with the disk
-    if (Config::getInstance().isDirectIOEnabled()) {
-      memmove(buf, buf + realAddr - addr, realLen);
-      n_read_bytes = realLen;
+
+    int nRead = pread_all(_fd, addr, buf, len);
+    if (nRead < 0) {
+      exit(-1);
     }
-#endif
-    return n_read_bytes;
+    return nRead;
   }
 
   BlockDevice::~BlockDevice()
   {
-    close(_fd);
+    if (_fd >= 0) {
+      close(_fd);
+      _fd = -1;
+    }
   }
 
   void BlockDevice::sync()
@@ -183,6 +340,7 @@ namespace cache {
     }
     if (::ftruncate(fd, size) < 0) {
       // cannot truncate the file into the given size
+      close(fd);
       return -1;
     }
     _fd = fd;
@@ -201,7 +359,7 @@ namespace cache {
 
     if (fd < 0) {
       std::cout << "No O_DIRECT!" << std::endl;
-      // cannot open device with O_DIRECT;
+     // cannot open device with O_DIRECT;
       fd = ::open(filename, O_RDWR);
       if (fd < 0) {
         // cannot open file

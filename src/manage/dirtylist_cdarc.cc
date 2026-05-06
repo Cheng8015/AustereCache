@@ -16,7 +16,7 @@ void DirtyList::flush() {
       // Read cached compressedData
       IOModule::getInstance().read(CACHE_DEVICE, cachedataLocation, compressedData, len);
       CompressionModule::getInstance().decompress(compressedData, decompressedData, len, Config::getInstance().getChunkSize());
-      IOModule::getInstance().write(PRIMARY_DEVICE, lba, decompressedData, Config::getInstance().getChunkSize());
+      IOModule::getInstance().write(PRIMARY_DEVICE, lba, decompressedData, Config::getInstance().getChunkSize(), WriteIOType::FLUSH);
     }
     latestUpdates_.clear();
   }
@@ -47,7 +47,7 @@ void DirtyList::flushOneBlock(uint64_t weuId, uint32_t len) {
     // Read cached compressedData
     IOModule::getInstance().read(CACHE_DEVICE, cachedataLocation, compressedData, Config::getInstance().getChunkSize());
     CompressionModule::getInstance().decompress(compressedData, decompressedData, len, Config::getInstance().getChunkSize());
-    IOModule::getInstance().write(PRIMARY_DEVICE, lba, decompressedData, Config::getInstance().getChunkSize());
+    IOModule::getInstance().write(PRIMARY_DEVICE, lba, decompressedData, Config::getInstance().getChunkSize(), WriteIOType::FLUSH);
     latestUpdates_.erase(lba);
   }
 }

@@ -24,12 +24,12 @@ namespace cache {
     }
 
     AustereCache::~AustereCache() {
-      Stats::getInstance().dump();
-      Stats::getInstance().release();
-      Config::getInstance().release();
       if (Config::getInstance().getCacheMode() == tWriteBack) {
         DirtyList::getInstance().shutdown();
       }
+      Stats::getInstance().dump();
+      Stats::getInstance().release();
+      Config::getInstance().release();
 #ifdef CDARC
       CDARCFPIndex::getInstance().clearObsolete();
 #endif
@@ -43,6 +43,7 @@ namespace cache {
     void AustereCache::read(uint64_t addr, void *buf, uint32_t len)
     {
       Stats::getInstance().setCurrentRequestType(0);
+      Stats::getInstance().set_request_path(true);
       Chunker chunker = ChunkModule::getInstance().createChunker(addr, buf, len);
 
       alignas(512) Chunk chunk;
@@ -51,11 +52,13 @@ namespace cache {
         chunk.fpBucketLock_.reset();
         chunk.lbaBucketLock_.reset();
       }
+      Stats::getInstance().set_request_path(false);
     }
 
     void AustereCache::write(uint64_t addr, void *buf, uint32_t len)
     {
       Stats::getInstance().setCurrentRequestType(1);
+      Stats::getInstance().set_request_path(true);
       Chunker chunker = ChunkModule::getInstance().createChunker(addr, buf, len);
       alignas(512) Chunk c;
 
@@ -64,5 +67,6 @@ namespace cache {
         c.fpBucketLock_.reset();
         c.lbaBucketLock_.reset();
       }
+      Stats::getInstance().set_request_path(false);
     }
 }

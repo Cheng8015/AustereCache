@@ -16,6 +16,16 @@
 #include "utils/thread_pool.h"
 
 namespace cache {
+  enum class ReadIOType {
+    DATA,
+    METADATA
+  };
+
+  enum class WriteIOType {
+    DATA,
+    METADATA,
+    FLUSH
+  };
 
   class IOModule {
     private:
@@ -25,8 +35,8 @@ namespace cache {
       static IOModule& getInstance();
       uint32_t addCacheDevice(char *filename);
       uint32_t addPrimaryDevice(char *filename);
-      uint32_t read(DeviceType deviceType, uint64_t addr, void *buf, uint32_t len);
-      uint32_t write(DeviceType deviceType, uint64_t addr, void *buf, uint32_t len);
+      uint32_t read(DeviceType deviceType, uint64_t addr, void *buf, uint32_t len, ReadIOType readType = ReadIOType::DATA);
+      uint32_t write(DeviceType deviceType, uint64_t addr, void *buf, uint32_t len, WriteIOType writeType = WriteIOType::DATA);
       void flush(uint64_t addr, uint64_t bufferOffset, uint32_t len);
       inline void sync() { primaryDevice_->sync(); cacheDevice_->sync(); }
     private:

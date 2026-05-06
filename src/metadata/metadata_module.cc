@@ -10,6 +10,16 @@
 #include <cassert>
 
 namespace cache {
+  namespace {
+    template <typename Func>
+    uint64_t measure_us(Func &&func)
+    {
+      const uint64_t begin = get_time_us();
+      func();
+      return get_time_us() - begin;
+    }
+  } // namespace
+
   MetadataModule& MetadataModule::getInstance() {
     static MetadataModule instance;
     return instance;
@@ -53,19 +63,31 @@ namespace cache {
   void MetadataModule::dedup(Chunk &chunk)
   {
     uint64_t fpHash = ~0ull;
-    if (chunk.lbaBucketLock_ == nullptr) {
-      chunk.lbaBucketLock_ = std::move(lbaIndex_->lock(chunk.lbaHash_));
-    }
-    chunk.hitLBAIndex_ = lbaIndex_->lookup(chunk.lbaHash_, fpHash) && (fpHash == chunk.fingerprintHash_);
+    const uint64_t lbaElapsed = measure_us([&]() {
+      if (chunk.lbaBucketLock_ == nullptr) {
+        chunk.lbaBucketLock_ = std::move(lbaIndex_->lock(chunk.lbaHash_));
+      }
+      chunk.hitLBAIndex_ =
+          lbaIndex_->lookup(chunk.lbaHash_, fpHash) &&
+          (fpHash == chunk.fingerprintHash_);
+    });
+    Stats::getInstance().add_time_elapsed_lookup_dedup_lba(lbaElapsed);
 
-    if (chunk.fpBucketLock_ == nullptr) {
-      chunk.fpBucketLock_ = std::move(fpIndex_->lock(chunk.fingerprintHash_));
-    }
-    chunk.hitFPIndex_ = fpIndex_->lookup(chunk.fingerprintHash_, chunk.nSubchunks_, chunk.cachedataLocation_, chunk.metadataLocation_);
+    const uint64_t fpElapsed = measure_us([&]() {
+      if (chunk.fpBucketLock_ == nullptr) {
+        chunk.fpBucketLock_ = std::move(fpIndex_->lock(chunk.fingerprintHash_));
+      }
+      chunk.hitFPIndex_ = fpIndex_->lookup(
+          chunk.fingerprintHash_,
+          chunk.nSubchunks_,
+          chunk.cachedataLocation_,
+          chunk.metadataLocation_);
 
-    if (chunk.hitFPIndex_) {
-      chunk.verficationResult_ = metaVerification_->verify(chunk);
-    }
+      if (chunk.hitFPIndex_) {
+        chunk.verficationResult_ = metaVerification_->verify(chunk);
+      }
+    });
+    Stats::getInstance().add_time_elapsed_lookup_dedup_fp(fpElapsed);
 
     if (chunk.hitFPIndex_ &&
         (chunk.verficationResult_ == ONLY_FP_VALID ||
@@ -81,14 +103,25 @@ namespace cache {
   void MetadataModule::lookup(Chunk &chunk)
   {
     // Obtain LBA bucket lock
-    chunk.lbaBucketLock_ = std::move(lbaIndex_->lock(chunk.lbaHash_));
-    chunk.hitLBAIndex_ = lbaIndex_->lookup(chunk.lbaHash_, chunk.fingerprintHash_);
+    const uint64_t lbaElapsed = measure_us([&]() {
+      chunk.lbaBucketLock_ = std::move(lbaIndex_->lock(chunk.lbaHash_));
+      chunk.hitLBAIndex_ = lbaIndex_->lookup(chunk.lbaHash_, chunk.fingerprintHash_);
+    });
+    Stats::getInstance().add_time_elapsed_lookup_read_front_lba(lbaElapsed);
+
     if (chunk.hitLBAIndex_) {
-      chunk.fpBucketLock_ = std::move(fpIndex_->lock(chunk.fingerprintHash_));
-      chunk.hitFPIndex_ = fpIndex_->lookup(chunk.fingerprintHash_, chunk.nSubchunks_, chunk.cachedataLocation_, chunk.metadataLocation_);
-      if (chunk.hitFPIndex_) {
-        chunk.verficationResult_ = metaVerification_->verify(chunk);
-      }
+      const uint64_t fpElapsed = measure_us([&]() {
+        chunk.fpBucketLock_ = std::move(fpIndex_->lock(chunk.fingerprintHash_));
+        chunk.hitFPIndex_ = fpIndex_->lookup(
+            chunk.fingerprintHash_,
+            chunk.nSubchunks_,
+            chunk.cachedataLocation_,
+            chunk.metadataLocation_);
+        if (chunk.hitFPIndex_) {
+          chunk.verficationResult_ = metaVerification_->verify(chunk);
+        }
+      });
+      Stats::getInstance().add_time_elapsed_lookup_read_front_fp(fpElapsed);
     }
 
     if (chunk.verficationResult_ == VerificationResult::ONLY_LBA_VALID) {
@@ -107,24 +140,50 @@ namespace cache {
     // BEGIN_TIMER();
 
     if (chunk.lookupResult_ == HIT) {
-      fpIndex_->promote(chunk.fingerprintHash_);
-      lbaIndex_->promote(chunk.lbaHash_);
+      const uint64_t promoteElapsed = measure_us([&]() {
+        fpIndex_->promote(chunk.fingerprintHash_);
+        lbaIndex_->promote(chunk.lbaHash_);
+      });
+      Stats::getInstance().add_time_elapsed_lookup_update_promote(promoteElapsed);
     } else {
       // Note that for a cache-candidate chunk, hitLBAIndex indicates both hit in the LBA index and fpHash match
       // deduplication focus on the fingerprint part
       if (chunk.hitLBAIndex_) {
-        lbaIndex_->promote(chunk.lbaHash_);
+        const uint64_t lbaElapsed = measure_us([&]() {
+          lbaIndex_->promote(chunk.lbaHash_);
+        });
+        Stats::getInstance().add_time_elapsed_lookup_update_lba(lbaElapsed);
       } else {
-        removedFingerprintHash = lbaIndex_->update(chunk.lbaHash_, chunk.fingerprintHash_);
-        fpIndex_->reference(chunk.fingerprintHash_);
+        const uint64_t lbaElapsed = measure_us([&]() {
+          removedFingerprintHash =
+              lbaIndex_->update(chunk.lbaHash_, chunk.fingerprintHash_);
+        });
+        Stats::getInstance().add_time_elapsed_lookup_update_lba(lbaElapsed);
+
+        const uint64_t referenceElapsed = measure_us([&]() {
+          fpIndex_->reference(chunk.fingerprintHash_);
+        });
+        Stats::getInstance().add_time_elapsed_lookup_update_reference(referenceElapsed);
       }
       if (chunk.dedupResult_ == DUP_CONTENT) {
-        fpIndex_->promote(chunk.fingerprintHash_);
+        const uint64_t promoteElapsed = measure_us([&]() {
+          fpIndex_->promote(chunk.fingerprintHash_);
+        });
+        Stats::getInstance().add_time_elapsed_lookup_update_promote(promoteElapsed);
       } else {
-        fpIndex_->update(chunk.fingerprintHash_, chunk.nSubchunks_, chunk.cachedataLocation_, chunk.metadataLocation_);
+        const uint64_t fpElapsed = measure_us([&]() {
+          fpIndex_->update(
+              chunk.fingerprintHash_,
+              chunk.nSubchunks_,
+              chunk.cachedataLocation_,
+              chunk.metadataLocation_);
+        });
+        Stats::getInstance().add_time_elapsed_lookup_update_fp(fpElapsed);
       }
     }
 
+    // MetaJournal is currently a no-op; avoid charging synthetic time into
+    // lookup_update_journal before real journal IO/accounting is implemented.
     metaJournal_->addUpdate(chunk);
 
     // END_TIMER(update_index);
@@ -134,19 +193,30 @@ namespace cache {
     // 2. NOT_DUP (write a new metadata and a new cached data)
     if ((chunk.dedupResult_ == DUP_CONTENT && chunk.verficationResult_ != BOTH_LBA_AND_FP_VALID) ||
         chunk.dedupResult_ == NOT_DUP) {
-      metaVerification_->update(chunk);
+      const uint64_t verifyElapsed = measure_us([&]() {
+        metaVerification_->update(chunk);
+      });
+      Stats::getInstance().add_time_elapsed_lookup_update_verify(verifyElapsed);
     }
 
 #ifdef ACDC
     if (Config::getInstance().getCacheMode() == tWriteBack) {
-      DirtyList::getInstance().addLatestUpdate(chunk.addr_,
-          chunk.cachedataLocation_,
-          (chunk.nSubchunks_) *
-          Config::getInstance().getSubchunkSize());
+      const bool isWriteReq = (Stats::getInstance().get_current_request_type() == 1);
+      const uint32_t dirtyLen = (chunk.nSubchunks_) * Config::getInstance().getSubchunkSize();
+      if (isWriteReq && chunk.cachedataLocation_ != 0 && dirtyLen != 0) {
+        const uint64_t dirtylistElapsed = measure_us([&]() {
+          DirtyList::getInstance().addLatestUpdate(
+              chunk.addr_, chunk.cachedataLocation_, dirtyLen);
+        });
+        Stats::getInstance().add_time_elapsed_lookup_update_dirtylist_enqueue(dirtylistElapsed);
+      }
     }
 #endif
     if (removedFingerprintHash != ~0ull && removedFingerprintHash != chunk.fingerprintHash_) {
-      fpIndex_->dereference(removedFingerprintHash);
+      const uint64_t dereferenceElapsed = measure_us([&]() {
+        fpIndex_->dereference(removedFingerprintHash);
+      });
+      Stats::getInstance().add_time_elapsed_lookup_update_dereference(dereferenceElapsed);
     }
   }
 }

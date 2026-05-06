@@ -17,13 +17,18 @@ CompressionModule& CompressionModule::getInstance() {
 
 void CompressionModule::compress(Chunk &chunk)
 {
+  const uint64_t lookupCompressionBegin = get_time_us();
   BEGIN_TIMER();
 
 #ifdef CDARC
   chunk.compressedLen_ = LZ4_compress_default(
       (const char*)chunk.buf_, (char*)chunk.compressedBuf_,
       chunk.len_, chunk.len_ - 1);
-#else // ACDC
+#elif defined(BLDC)
+  chunk.compressedLen_ = LZ4_compress_default(
+      (const char*)chunk.buf_, (char*)chunk.compressedBuf_,
+      chunk.len_, chunk.len_ - 1);
+#else
   chunk.compressedLen_ = LZ4_compress_default(
       (const char*)chunk.buf_, (char*)chunk.compressedBuf_,
       chunk.len_, chunk.len_ * 0.75);
@@ -38,7 +43,17 @@ void CompressionModule::compress(Chunk &chunk)
     chunk.compressedLen_ = chunk.len_;
     chunk.compressedBuf_ = chunk.buf_;
   }
-#else // ACDC
+#elif defined(BLDC)
+  uint32_t numMaxSubchunks = Config::getInstance().getMaxSubchunks();
+  if (chunk.compressedLen_ == 0) {
+    chunk.nSubchunks_ = numMaxSubchunks;
+    chunk.compressedBuf_ = chunk.buf_;
+  } else {
+    chunk.nSubchunks_ = (chunk.compressedLen_ +
+        Config::getInstance().getSubchunkSize() - 1) /
+      Config::getInstance().getSubchunkSize();
+  }
+#else
   uint32_t numMaxSubchunks = Config::getInstance().getMaxSubchunks();
   if (chunk.compressedLen_ == 0) {
     chunk.nSubchunks_ = numMaxSubchunks;
@@ -51,11 +66,22 @@ void CompressionModule::compress(Chunk &chunk)
     chunk.compressedBuf_ = chunk.buf_;
   }
 #endif
+  Stats::getInstance().add_compress_processed_input_bytes(chunk.len_);
+  uint32_t compressedOutputBytes = chunk.compressedLen_;
+  if (compressedOutputBytes == 0) {
+    compressedOutputBytes = chunk.len_;
+  }
+  Stats::getInstance().add_compress_processed_output_bytes(compressedOutputBytes);
   END_TIMER(compression);
+  if (Stats::getInstance().in_request_path()) {
+    Stats::getInstance().add_time_elapsed_lookup_compression(
+        get_time_us() - lookupCompressionBegin);
+  }
 }
 
 void CompressionModule::decompress(Chunk &chunk)
 {
+  const uint64_t lookupCompressionBegin = get_time_us();
   BEGIN_TIMER();
 
 #if defined(CDARC)
@@ -69,11 +95,16 @@ void CompressionModule::decompress(Chunk &chunk)
     }
   }
   END_TIMER(decompression);
+  if (Stats::getInstance().in_request_path()) {
+    Stats::getInstance().add_time_elapsed_lookup_compression(
+        get_time_us() - lookupCompressionBegin);
+  }
 }
 
 // Not used now
 void CompressionModule::decompress(uint8_t *compressedBuf, uint8_t *buf, uint32_t compressedLen, uint32_t originalLen)
 {
+  const uint64_t lookupCompressionBegin = get_time_us();
   BEGIN_TIMER();
 #if defined(CDARC)
   if (compressedLen != originalLen) {
@@ -90,6 +121,10 @@ void CompressionModule::decompress(uint8_t *compressedBuf, uint8_t *buf, uint32_
     }
   }
   END_TIMER(decompression);
+  if (Stats::getInstance().in_request_path()) {
+    Stats::getInstance().add_time_elapsed_lookup_compression(
+        get_time_us() - lookupCompressionBegin);
+  }
 }
 
 }

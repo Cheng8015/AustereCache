@@ -15,6 +15,8 @@ class ManageModule {
   static ManageModule& getInstance();
   int read(Chunk &chunk);
   int write(Chunk &chunk);
+  int writePrimary(Chunk &chunk);
+  int writeCache(Chunk &chunk);
   void updateMetadata(Chunk &chunk);
  private:
   ManageModule();

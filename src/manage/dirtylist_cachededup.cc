@@ -12,7 +12,7 @@ void DirtyList::flush() {
       uint64_t cachedataLocation = pr.second.first;
       // Read cached data
       IOModule::getInstance().read(CACHE_DEVICE, cachedataLocation, data, Config::getInstance().getChunkSize());
-      IOModule::getInstance().write(PRIMARY_DEVICE, lba, data, Config::getInstance().getChunkSize());
+      IOModule::getInstance().write(PRIMARY_DEVICE, lba, data, Config::getInstance().getChunkSize(), WriteIOType::FLUSH);
     }
     latestUpdates_.clear();
   }
@@ -33,7 +33,7 @@ void DirtyList::flushOneBlock(uint64_t cachedataLocation, uint32_t len) {
   IOModule::getInstance().read(CACHE_DEVICE, cachedataLocation, data, Config::getInstance().getChunkSize());
 
   for (auto lba : lbasToFlush) {
-    IOModule::getInstance().write(PRIMARY_DEVICE, lba, data, Config::getInstance().getChunkSize());
+    IOModule::getInstance().write(PRIMARY_DEVICE, lba, data, Config::getInstance().getChunkSize(), WriteIOType::FLUSH);
     latestUpdates_.erase(lba);
   }
 }

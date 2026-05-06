@@ -5,6 +5,10 @@
 #include "index.h"
 #include "meta_verification.h"
 #include "meta_journal.h"
+#ifdef BLDC
+#include "metadata/bldc/cache_index.h"
+#include "metadata/bldc/source_index.h"
+#endif
 
 namespace cache {
 
@@ -15,6 +19,15 @@ class MetadataModule {
   void dedup(Chunk &chunk);
   void lookup(Chunk &chunk);
   void update(Chunk &chunk);
+#ifdef BLDC
+  struct BLDCPreparedUpdate {
+    BLDCSourceIndex::PreparedUpdate sourceUpdate_{};
+    BLDCCacheIndex::PreparedInsert cacheInsert_{};
+  };
+
+  void prepareNotDupUpdate(Chunk &chunk, BLDCPreparedUpdate &prepared);
+  void commitPreparedUpdate(Chunk &chunk, const BLDCPreparedUpdate &prepared);
+#endif
   void dumpStats();
 
   std::shared_ptr<LBAIndex> lbaIndex_;

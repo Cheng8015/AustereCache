@@ -13,7 +13,7 @@ namespace cache {
       Fingerprint() {
         memset(v_, 0, sizeof(v_));
       }
-      Fingerprint(uint8_t *v) {
+      Fingerprint(const uint8_t *v) {
         memcpy(v_, v, 20);
       }
       uint8_t v_[20]{};
@@ -67,27 +67,47 @@ namespace cache {
         uint32_t getnLBASlotsPerBucket() { return nSlotsPerLbaBucket_; }
         uint32_t getnFPSlotsPerBucket() { return nSlotsPerFpBucket_; }
 
-        uint32_t getnBitsPerLbaBucketId() { return 32 - __builtin_clz(getnLbaBuckets()); }
-        uint32_t getnBitsPerFpBucketId() { return 32 - __builtin_clz(getnFpBuckets()); }
+        uint32_t getnBitsPerLbaBucketId() {
+          const uint32_t buckets = getnLbaBuckets();
+          return buckets == 0 ? 0 : 32 - __builtin_clz(buckets);
+        }
+        uint32_t getnBitsPerFpBucketId() {
+          const uint32_t buckets = getnFpBuckets();
+          return buckets == 0 ? 0 : 32 - __builtin_clz(buckets);
+        }
 
         uint32_t getnLbaBuckets() {
+          if (chunkSize_ == 0 || nSlotsPerLbaBucket_ == 0) {
+            return 0;
+          }
+          const uint64_t denom = 1ull * chunkSize_ * nSlotsPerLbaBucket_;
           if (lbaAmplifier_ == 0) {
-            return workingSetSize_ / (chunkSize_ * nSlotsPerLbaBucket_);
+            return static_cast<uint32_t>(workingSetSize_ / denom);
           } else {
-            return std::min(workingSetSize_ / (chunkSize_ * nSlotsPerLbaBucket_),
-                            (uint64_t)(cacheDeviceSize_ / (chunkSize_ * nSlotsPerLbaBucket_) * lbaAmplifier_));
+            return static_cast<uint32_t>(std::min(
+                workingSetSize_ / denom,
+                static_cast<uint64_t>((cacheDeviceSize_ / denom) * lbaAmplifier_)));
           }
         }
         uint32_t getnFpBuckets() {
-          return cacheDeviceSize_ / (subchunkSize_ * nSlotsPerFpBucket_);
+          if (subchunkSize_ == 0 || nSlotsPerFpBucket_ == 0) {
+            return 0;
+          }
+          const uint64_t denom = 1ull * subchunkSize_ * nSlotsPerFpBucket_;
+          return static_cast<uint32_t>(cacheDeviceSize_ / denom);
         }
 
         // For CacheDedup
         uint32_t getnSourceIndexEntries() {
+          if (chunkSize_ == 0) {
+            return 0;
+          }
           if (lbaAmplifier_ == 0) {
-            return workingSetSize_ / chunkSize_;
+            return static_cast<uint32_t>(workingSetSize_ / chunkSize_);
           } else {
-            return std::min(workingSetSize_ / chunkSize_, (uint64_t)(cacheDeviceSize_ / chunkSize_ * lbaAmplifier_));
+            return static_cast<uint32_t>(std::min(
+                workingSetSize_ / chunkSize_,
+                static_cast<uint64_t>(cacheDeviceSize_ / chunkSize_ * lbaAmplifier_)));
           }
         }
         float getLBAAmplifier() {
@@ -98,7 +118,9 @@ namespace cache {
         uint32_t getLBASlotSeperator() {
           return std::max((uint32_t)(getnLBASlotsPerBucket() - getnLBASlotsPerBucket() * coreSlotsSize_), 1u);
         }
-        uint32_t getMaxSubchunks() { return chunkSize_ / subchunkSize_; }
+        uint32_t getMaxSubchunks() {
+          return subchunkSize_ == 0 ? 0 : chunkSize_ / subchunkSize_;
+        }
 
         // CachePolicy:
         //

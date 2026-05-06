@@ -7,6 +7,7 @@
 #include "utils/gen_zipf.h"
 #include "utils/cJSON.h"
 #include "austere_cache/austere_cache.h"
+#include "common/stats.h"
 #include "metadata/cachededup/cdarc_fpindex.h"
 #include "metadata/cachededup/darc_fpindex.h"
 
@@ -81,6 +82,9 @@ namespace cache {
         Config::getInstance().setCacheDeviceSize(16LL * 1024 * 1024 * 1024);
         Config::getInstance().setPrimaryDeviceSize(300LL * 1024 * 1024 * 1024);
         chunkSize_ = 32768;
+#if defined(BLDC)
+        bool nThreadsConfigured = false;
+#endif
 
         char source[2000 + 1];
         FILE *fp = fopen(argv[1], "r");
@@ -145,6 +149,9 @@ namespace cache {
             Config::getInstance().enableMultiThreading(valuell);
           } else if (strcmp(name, "nThreads") == 0) {
             Config::getInstance().setnThreads(valuell);
+#if defined(BLDC)
+            nThreadsConfigured = true;
+#endif
           } else if (strcmp(name, "weuSize") == 0) { // Write Buffer
             Config::getInstance().setWeuSize(valuell);
           } else if (strcmp(name, "cacheMode") == 0) { // Write Back and Write Through
@@ -163,9 +170,69 @@ namespace cache {
           }
         }
 
+#if defined(BL)
+        uint32_t chunkSize = Config::getInstance().getChunkSize();
+        uint32_t subchunkSize = Config::getInstance().getSubchunkSize();
+        if (chunkSize != 32768 || subchunkSize != 32768 || chunkSize != subchunkSize) {
+          std::cerr << "[BL] chunkSize/subchunkSize must both be 32768\n";
+          exit(1);
+        }
+        if (Config::getInstance().isMultiThreadingEnabled() ||
+            Config::getInstance().getMaxNumGlobalThreads() != 1) {
+          std::cerr << "[BL] multithreading is not supported\n";
+          exit(1);
+        }
+        if (Config::getInstance().getCacheDeviceSize() < chunkSize) {
+          std::cerr << "[BL] cacheDeviceSize < chunkSize, cache disabled\n";
+        }
+#endif
+
+#if defined(BLDC)
+        uint32_t chunkSize = Config::getInstance().getChunkSize();
+        uint32_t subchunkSize = Config::getInstance().getSubchunkSize();
+        if (chunkSize == 0 || subchunkSize == 0) {
+          std::cerr << "[BL-DC] chunkSize/subchunkSize must be non-zero\n";
+          exit(1);
+        }
+        if (chunkSize % subchunkSize != 0) {
+          std::cerr << "[BL-DC] chunkSize must be a multiple of subchunkSize\n";
+          exit(1);
+        }
+        if (Config::getInstance().getCacheDeviceSize() < subchunkSize) {
+          std::cerr << "[BL-DC] cacheDeviceSize must be >= subchunkSize\n";
+          exit(1);
+        }
+        if (Config::getInstance().isDirectIOEnabled()) {
+          if ((chunkSize % 512) != 0 || (subchunkSize % 512) != 0) {
+            std::cerr << "[BL-DC] directIO requires chunkSize/subchunkSize aligned to 512\n";
+            exit(1);
+          }
+        }
+        if (Config::getInstance().isMultiThreadingEnabled()) {
+          std::cerr << "[BL-DC] multithreading is not supported; keep multiThreading=0\n";
+          exit(1);
+        }
+        if (nThreadsConfigured && Config::getInstance().getMaxNumGlobalThreads() > 1) {
+          std::cerr << "[BL-DC] nThreads>1 is not supported; keep nThreads=1\n";
+          exit(1);
+        }
+        Config::getInstance().setnThreads(1);
+#endif
+
         if (Config::getInstance().isSynthenticCompressionEnabled()) {
           generateCompression();
         }
+
+        const char *cacheModeName =
+            (Config::getInstance().getCacheMode() == CacheModeEnum::tWriteBack)
+                ? "WriteBack"
+                : "WriteThrough";
+        printf("[DEBUG] Runtime Config: cacheMode=%s, directIO=%d, fakeIO=%d, multiThreading=%d, nThreads=%u\n",
+               cacheModeName,
+               Config::getInstance().isDirectIOEnabled() ? 1 : 0,
+               Config::getInstance().isFakeIOEnabled() ? 1 : 0,
+               Config::getInstance().isMultiThreadingEnabled() ? 1 : 0,
+               Config::getInstance().getMaxNumGlobalThreads());
 
         printf("cache device size: %" PRId64 " MiB\n", Config::getInstance().getCacheDeviceSize() / 1024 / 1024);
         printf("primary device size: %" PRId64 " GiB\n", Config::getInstance().getPrimaryDeviceSize() / 1024 / 1024 / 1024);
@@ -201,6 +268,71 @@ namespace cache {
         memcpy(chunkData + offset, chunkData, chunkSize_ - offset);
       }
 
+      void fillSyntheticChunkPattern(char *buf, int len, uint32_t compressionLength) {
+        char *src = originalChunks_[compressionLength];
+        if (src == nullptr) {
+          std::cerr << "[Replay] synthetic source chunk is null for compressionLength="
+                    << compressionLength << std::endl;
+          exit(1);
+        }
+        for (int offset = 0; offset < len; offset += (int)chunkSize_) {
+          int copyLen = std::min((int)chunkSize_, len - offset);
+          memcpy(buf + offset, src, copyLen);
+        }
+      }
+
+      static uint8_t hexNibble(char c) {
+        if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+        if (c >= 'A' && c <= 'F') return static_cast<uint8_t>(c - 'A' + 10);
+        if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(c - 'a' + 10);
+        return 0;
+      }
+
+      static char nibbleHex(uint8_t v) {
+        return (v < 10) ? static_cast<char>('0' + v) : static_cast<char>('a' + (v - 10));
+      }
+
+      static uint64_t mix64(uint64_t x) {
+        x += 0x9e3779b97f4a7c15ull;
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+        return x ^ (x >> 31);
+      }
+
+      static void parseSha1Hex(const char *hex40, uint8_t *out20) {
+        for (int i = 0; i < 20; ++i) {
+          out20[i] = static_cast<uint8_t>((hexNibble(hex40[2 * i]) << 4) |
+                                          hexNibble(hex40[2 * i + 1]));
+        }
+      }
+
+      static void formatSha1Hex(const uint8_t *in20, char *out41) {
+        for (int i = 0; i < 20; ++i) {
+          out41[2 * i] = nibbleHex(static_cast<uint8_t>(in20[i] >> 4));
+          out41[2 * i + 1] = nibbleHex(static_cast<uint8_t>(in20[i] & 0x0f));
+        }
+        out41[40] = '\0';
+      }
+
+      void deriveChunkSha1(const char *baseSha1Hex, uint64_t chunkAddr, char *outSha1Hex) {
+        uint8_t fp[20];
+        parseSha1Hex(baseSha1Hex, fp);
+
+        uint64_t m1 = mix64(chunkAddr ^ 0x243f6a8885a308d3ull);
+        uint64_t m2 = mix64(chunkAddr ^ 0x13198a2e03707344ull);
+        uint32_t m3 = static_cast<uint32_t>(mix64(chunkAddr ^ 0xa4093822299f31d0ull));
+
+        for (int i = 0; i < 8; ++i) {
+          fp[i] ^= static_cast<uint8_t>((m1 >> (8 * i)) & 0xffu);
+          fp[8 + i] ^= static_cast<uint8_t>((m2 >> (8 * i)) & 0xffu);
+        }
+        for (int i = 0; i < 4; ++i) {
+          fp[16 + i] ^= static_cast<uint8_t>((m3 >> (8 * i)) & 0xffu);
+        }
+
+        formatSha1Hex(fp, outSha1Hex);
+      }
+
       /**
        * Read the access pattern file in the FIU traces
        */
@@ -219,6 +351,32 @@ namespace cache {
         while (fscanf(f, "%lu %d %s %s %lf", &req.address_, &req.length_, op, req.sha1_, &compressibility) != -1) {
           cnt++;
 
+#if defined(BL)
+          if (req.address_ % chunkSize != 0 || req.length_ != (int)chunkSize) {
+            std::cerr << "[BL] request not aligned to chunk size or length mismatch\n";
+            exit(1);
+          }
+          if (Config::getInstance().isDirectIOEnabled()) {
+            if ((req.address_ % 512) != 0 || (req.length_ % 512) != 0) {
+              std::cerr << "[BL] directIO requires 512-byte alignment\n";
+              exit(1);
+            }
+          }
+#endif
+
+#if defined(BLDC)
+          if (req.address_ % chunkSize != 0 || req.length_ % chunkSize != 0) {
+            std::cerr << "[BL-DC] request must be chunk-aligned and chunk-sized multiple\n";
+            exit(1);
+          }
+          if (Config::getInstance().isDirectIOEnabled()) {
+            if ((req.address_ % 512) != 0 || (req.length_ % 512) != 0) {
+              std::cerr << "[BL-DC] directIO requires 512-byte alignment\n";
+              exit(1);
+            }
+          }
+#endif
+
           if (Config::getInstance().isSynthenticCompressionEnabled()) {
             int clen = (double)chunkSize / compressibility; 
             if (clen >= chunkSize) clen = chunkSize;
@@ -234,7 +392,20 @@ namespace cache {
 
           req.isRead_ = (op[0] == 'r' || op[0] == 'R');
 
+#if defined(BLDC)
+          const int nChunks = req.length_ / chunkSize;
+          for (int chunkIdx = 0; chunkIdx < nChunks; ++chunkIdx) {
+            Request chunkReq = req;
+            chunkReq.address_ = req.address_ + 1ull * chunkIdx * chunkSize;
+            chunkReq.length_ = chunkSize;
+            if (chunkIdx != 0) {
+              deriveChunkSha1(req.sha1_, chunkReq.address_, chunkReq.sha1_);
+            }
+            reqs_.emplace_back(chunkReq);
+          }
+#else
           reqs_.emplace_back(req);
+#endif
         }
         printf("%s: Go through %lu operations, selected %lu\n", fileName, cnt, reqs_.size());
         printf("[DEBUG] Finished while loop, closing file...\n");
@@ -247,22 +418,31 @@ namespace cache {
       void sendRequest(Request &req) {
         uint64_t begin;
         int len;
-        char sha1[43];
-        alignas(512) char rwdata[chunkSize_];
+        char sha1[20];
+        char *rwdata = nullptr;
         begin = req.address_;
         len = req.length_;
 
-        std::string s = std::string(req.sha1_);
+        int ret = posix_memalign(reinterpret_cast<void **>(&rwdata), 512, len);
+        if (ret != 0 || rwdata == nullptr) {
+          std::cerr << "[Replay] failed to allocate aligned request buffer, len="
+                    << len << std::endl;
+          exit(1);
+        }
+
         convertStr2Sha1(req.sha1_, sha1);
-        Config::getInstance().setFingerprint(req.address_, sha1);
+        Config::getInstance().setFingerprint(begin, sha1);
 
         if (Config::getInstance().isSynthenticCompressionEnabled()) {
           if (Config::getInstance().isFakeIOEnabled() || !req.isRead_) {
-            memcpy(rwdata, originalChunks_[req.compressionLength_], len);
+            fillSyntheticChunkPattern(rwdata, len, req.compressionLength_);
           }
         } else {
           if (Config::getInstance().isFakeIOEnabled() || !req.isRead_) {
-            memoryRepeat(rwdata, req.sha1_);
+            const uint32_t chunkSize = Config::getInstance().getChunkSize();
+            for (int offset = 0; offset < len; offset += (int)chunkSize) {
+              memoryRepeat(rwdata + offset, req.sha1_);
+            }
           }
         }
 
@@ -271,6 +451,7 @@ namespace cache {
         } else {
           AustereCache_->write(begin, rwdata, len);
         }
+        free(rwdata);
       }
 
       /**
@@ -284,7 +465,7 @@ namespace cache {
           if (s[i] <= '9') sha1[i/2] += ((s[i] - '0') << 4);
           else if (s[i] <= 'F') sha1[i/2] += ((s[i] - 'A' + 10) << 4);
           else if (s[i] <= 'f') sha1[i/2] += ((s[i] - 'a' + 10) << 4);
-          if (s[i+1] <= '9') sha1[i/2] += s[i+1]; 
+          if (s[i+1] <= '9') sha1[i/2] += s[i+1] - '0'; 
           else if (s[i+1] <= 'F') sha1[i/2] += s[i+1] - 'A' + 10; 
           else if (s[i+1] <= 'f') sha1[i/2] += s[i+1] - 'a' + 10; 
         }
@@ -293,13 +474,11 @@ namespace cache {
       void work(std::atomic<uint64_t> &total_bytes)
       {
         int nThreads = 1;
-        uint32_t chunkSize = Config::getInstance().getChunkSize();
         if (Config::getInstance().isMultiThreadingEnabled()) {
           nThreads = Config::getInstance().getMaxNumGlobalThreads();
         }
-
+        
         AThreadPool *threadPool = new AThreadPool(nThreads);
-        char sha1[23];
         for (uint32_t i = 0; i < reqs_.size(); ++i) {
           threadPool->doJob([this, i]() {
               {
@@ -317,7 +496,7 @@ namespace cache {
                 condVar_.notify_all();
               }
           });
-          total_bytes += chunkSize;
+          total_bytes += reqs_[i].length_;
         }
         
         condVar_.notify_all();
@@ -399,6 +578,24 @@ int main(int argc, char **argv)
     printf("defined: REPLAY_FIU\n");
   }
 
+#if defined(BL)
+  printf("defined: MODE_BL\n");
+#elif defined(BLDC)
+  printf("defined: MODE_BLDC\n");
+#elif defined(DLRU)
+  printf("defined: MODE_DLRU\n");
+#elif defined(DARC)
+  printf("defined: MODE_DARC\n");
+#elif defined(CDARC)
+  printf("defined: MODE_CDARC\n");
+#elif defined(BUCKETDLRU)
+  printf("defined: MODE_BUCKETDLRU\n");
+#elif defined(ACDC)
+  printf("defined: MODE_ACDC\n");
+#else
+  printf("defined: MODE_UNKNOWN\n");
+#endif
+
 #if defined(CACHE_DEDUP) && (defined(DLRU) || defined(DARC))
   printf("defined: CACHE_DEDUP\n");
 #if defined(DLRU)
@@ -418,6 +615,7 @@ int main(int argc, char **argv)
   
   printf("[DEBUG] Back in main. Preparing to call work...\n");
   PERF_FUNCTION(elapsed, run_system.work, total_bytes);
+  cache::Stats::getInstance().set_total_elapsed(elapsed);
   printf("[DEBUG] Work finished successfully.\n");
 
   std::cout << "Replay finished, statistics: \n";
@@ -428,4 +626,3 @@ int main(int argc, char **argv)
   run_system.clear();
   return 0;
 }
-

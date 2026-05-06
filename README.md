@@ -45,6 +45,20 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 make
 cd ..
 ```
+##### BL
+```
+mkdir build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release -DBL=1
+make
+cd ..
+```
+##### BL-DC
+```
+mkdir build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release -DBLDC=1
+make
+cd ..
+```
 ##### CacheDedup D-LRU
 ```
 mkdir build && cd build
@@ -100,6 +114,11 @@ We prepare a generated synthetic trace sample with I/O deduplication ratio 50%, 
 a configuration file (conf/sample.json).
 After building the project, you can run the sample trace with following commands, or generate traces according to
 the trace generation procedure.
+
+For Baseline
+```
+./run ../conf/example_baseline.json
+```
 For AC-D, D-LRU, and D-ARC
 ```
 ./run ../conf/sample_nocompression.json
@@ -108,4 +127,5 @@ For AC-DC and CD-ARC
 ```
 ./run ../conf/sample_compression.json
 ```
+
 You could find the sample output of the demo program under ./conf/example_output.txt for AC-DC.

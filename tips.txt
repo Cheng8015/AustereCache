@@ -1,0 +1,29 @@
+1. 在这个项目里，directIO 就是 O_DIRECT。设备打开时直接带 O_DIRECT 标志，绕过 OS Page Cache。见 src/io/device/device.cc。
+“真实 IO vs 模拟 IO” 由 fakeIO 控制。fakeIO=1 会直接短路 read/write，不走真实设备 IO。见 src/io/device/device.cc。
+参数解析里 directIO / fakeIO 是两个独立开关。见 src/benchmark/run.cc。
+
+2. 建议做一个 baseline mode，用运行时配置切换两种 IO 路径：
+    真实 IO + 含 OS Page Cache：fakeIO=0，directIO=0
+    真实 IO + 绕过 OS Page Cache：fakeIO=0，directIO=1
+
+3. 测试
+# 测试在 /build 目录下进行 
+# 模式和配置文件要对应
+    mode=BLDC
+    dataset=homes
+    block=32K
+    ts=$(date +%m%d%H%M)   # 格式：月日时分，如 03071516
+    log="../logs/${mode}_${dataset}_${block}_${ts}.txt"
+
+    nohup ./run ../conf/example_baseline.json > "$log" 2>&1 &    
+    disown
+    tail -f "$log"
+
+4. 模式切换
+# 在文件目录下运行，模式选择：-DBL=1  -DBLDC=1 -DACDC=1 -DDLRU=1  -DDARC=1  -DCDARC=1
+    cmake -S . -B build -DBLDC=1   
+    cmake --build build -j
+
+5. 验证路径确实落在不同设备
+    findmnt -T /mnt/nvme0/cz/cache_device_simulate
+    findmnt -T /astro/pro2/cz/test/primary_device/primary_device_simulate

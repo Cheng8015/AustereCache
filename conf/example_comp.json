@@ -2,9 +2,9 @@
   "workload": "/astro/pro2/cz/traces/chunkSize_32K/homes_final_trace_00.txt",
   "config": {
     "primaryDeviceName": "/astro/pro2/cz/test/primary_device/primary_device_simulate",
-    "cacheDeviceName": "/mnt/nvme0/cache_device_simulate",
+    "cacheDeviceName": "/mnt/nvme0/cz/cache_device_simulate",
     "primaryDeviceSize": 32212254720,
-    "cacheDeviceSize": 2576980378,
+    "cacheDeviceSize": 2576979968,
     "workingSetSize": 20615843020,
 
     "chunkSize": 32768,
@@ -21,8 +21,8 @@
 
     "multiThreading": 0,
     "nThreads": 1,
-    "cacheMode": "WriteThrough",
-    "weuSize": 2097152,
+    "cacheMode": "WriteBack",
+    "weuSize": 0,
 
     "directIO": 1,
     "traceReplay": 1,

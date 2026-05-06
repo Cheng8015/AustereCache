@@ -13,7 +13,7 @@ namespace cache {
     uint64_t &metadataLocation = chunk.metadataLocation_;
     Metadata &metadata = chunk.metadata_;
 
-    IOModule::getInstance().read(CACHE_DEVICE, metadataLocation, &metadata, 512);
+    IOModule::getInstance().read(CACHE_DEVICE, metadataLocation, &metadata, 512, ReadIOType::METADATA);
 
     // check lba
     bool validLBA = false;
@@ -68,7 +68,7 @@ namespace cache {
         metadata.numLBAs_++;
       }
 
-      IOModule::getInstance().write(CACHE_DEVICE, metadataLocation, &chunk.metadata_, 512);
+      IOModule::getInstance().write(CACHE_DEVICE, metadataLocation, &chunk.metadata_, 512, WriteIOType::METADATA);
     } else if (chunk.dedupResult_ == NOT_DUP) {
       // The data is not duplicate
       // We need to create a new chunk metadata
@@ -78,7 +78,7 @@ namespace cache {
       metadata.numLBAs_ = 1;
       metadata.nextEvict_ = 0;
       metadata.compressedLen_ = chunk.compressedLen_;
-      IOModule::getInstance().write(CACHE_DEVICE, metadataLocation, &chunk.metadata_, 512);
+      IOModule::getInstance().write(CACHE_DEVICE, metadataLocation, &chunk.metadata_, 512, WriteIOType::METADATA);
     }
   }
 }

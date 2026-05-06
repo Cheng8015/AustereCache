@@ -1,7 +1,11 @@
+#ifndef AUSTERECACHE_UTILS_H
+#define AUSTERECACHE_UTILS_H
+
 #include <sys/time.h>
 #include <openssl/sha.h>
 #include <cstdio>
 #include <cstring>
+#include <cstdint>
 
 #define DEBUG(str) \
   std::cout << str << std::endl;
@@ -38,6 +42,14 @@
     ret; \
   }
 
+inline uint64_t get_time_us()
+{
+  struct timeval tv{0, 0};
+  gettimeofday(&tv, nullptr);
+  return static_cast<uint64_t>(tv.tv_sec) * 1000000ull +
+         static_cast<uint64_t>(tv.tv_usec);
+}
+
 #define print_SHA1(data, len) \
   {\
     char buf[33] = {'\0'}; \
@@ -50,3 +62,5 @@
     }\
     printf("%s\n", buf);\
   }
+
+#endif // AUSTERECACHE_UTILS_H
