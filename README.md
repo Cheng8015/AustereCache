@@ -1,12 +1,12 @@
-## AustereCache
+## Length-aware Cache with Deduplication and Compression
+
+### Introduction
+This project is an extension of the **BLDC** universal flash cache architecture and **AustereCache** (Wen Xia et.al, 2020): HDD serves as the main storage, providing external fixed 32KB logical block semantics. SSD acts as the cache, internally storing variable-length sub-blocks, which are arranged continuously according to LBA.
+
+
+### AustereCache
 AustereCache is a memory-efficient SSD cache system enhanced by compression and deduplication. You can find more details
 in our publication.
-
-### Publication
-* Qiuping Wang, Jinhong Li, Wen Xia, Erik Kruus, Biplob Debnath, and Patrick P. C. Lee.  
-[Austere Flash Caching with Deduplication and Compression.](https://www.cse.cuhk.edu.hk/~pclee/www/pubs/atc20.pdf)  
-USENIX ATC 2020.
-
 
 
 ### Build
@@ -38,13 +38,6 @@ cd ..
 ```
 
 #### Build the systems
-##### Austere Cache
-```
-mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-make
-cd ..
-```
 ##### BL
 ```
 mkdir build && cd build
@@ -56,6 +49,13 @@ cd ..
 ```
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release -DBLDC=1
+make
+cd ..
+```
+##### Austere Cache
+```
+mkdir build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release
 make
 cd ..
 ```
@@ -115,7 +115,7 @@ a configuration file (conf/sample.json).
 After building the project, you can run the sample trace with following commands, or generate traces according to
 the trace generation procedure.
 
-For Baseline
+For BLDC
 ```
 ./run ../conf/example_baseline.json
 ```
@@ -129,3 +129,9 @@ For AC-DC and CD-ARC
 ```
 
 You could find the sample output of the demo program under ./conf/example_output.txt for AC-DC.
+
+
+### Reference
+* Qiuping Wang, Jinhong Li, Wen Xia, Erik Kruus, Biplob Debnath, and Patrick P. C. Lee.  
+[Austere Flash Caching with Deduplication and Compression.](https://www.cse.cuhk.edu.hk/~pclee/www/pubs/atc20.pdf)  
+USENIX ATC 2020.
